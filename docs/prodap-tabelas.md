@@ -1,6 +1,6 @@
 # Tabelas do Prodap GP e o modelo do app
 
-O backup `.gb7` é um backup `gbak` do Firebird (Prodap GP, versão de banco 7028). Restaurar exige `-fix_fss_metadata ISO8859_1 -fix_fss_data ISO8859_1`. São 239 tabelas; na Tres Filhas, 71 têm dados. As tabelas com final `2` guardam o histórico dos animais que já saíram e são lidas junto com as atuais.
+O backup `.gb7` é um backup `gbak` do Firebird (Prodap GP, versão de banco 7028). O app lê as tabelas direto do arquivo (`src/importacao/gbak.ts`), sem restaurar o banco. São 239 tabelas; na Tres Filhas, 71 têm dados. As tabelas com final `2` guardam o histórico dos animais que já saíram e são lidas junto com as atuais.
 
 | Prodap | App | Notas |
 | --- | --- | --- |
@@ -14,8 +14,7 @@ O backup `.gb7` é um backup `gbak` do Firebird (Prodap GP, versão de banco 702
 | PESO (+2) | `pesos` | |
 | ANIMEDLOTE (+2) → LOTE → PRODUTO | `aplicacoes` | |
 | UBERE, ANALISELEITE, DISSEMEN, RETSEMEN | ainda não importados | CMT, análise do tanque, estoque de sêmen |
-| DOCVENDA/ITVENDA/PERTVENDA | ainda não importado | preço de venda |
 | ALIMENTO, DISTRACAO, AJUSTRACAO | fase 2 | nutrição |
-| CAIXA, PAGAR, RECEBER, CONTA | fase 3 | econômico |
+| DOCVENDA, ITVENDA, PERTVENDA, DOCCOMPRA, ITCOMPRA, CAIXA, PAGAR, RECEBER, CONTA | não importados | financeiro fica fora do Prodap; será feito em outro modelo |
 
 Regra que o Prodap não grava de forma explícita: cobertura sem toque, mas seguida de exame ou protocolo (Ov. Liso, Folículo, IATF, CL…), conta como vazia. Retoque, aguardando, gestante e descarte não mudam a situação.

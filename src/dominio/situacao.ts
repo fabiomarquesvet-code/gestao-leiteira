@@ -4,7 +4,7 @@ import type { Animal, Evento } from './tipos'
 
 export const DIAS_GESTACAO = 283
 /** Ocorrências que não indicam falha da cobertura. */
-const OC_NEUTRA = /retoque|aguard|gest|prenh|confirm|positiv|descarte|seca|secag/i
+export const OC_NEUTRA = /retoque|aguard|gest|prenh|confirm|positiv|descarte|seca|secag/i
 const DIA = 86_400_000
 
 export type SituacaoReprodutiva = 'vazia' | 'inseminada' | 'gestante'
