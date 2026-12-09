@@ -7,6 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      includeAssets: ['icone.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'Gestão Leiteira',
         short_name: 'Leiteira',
@@ -15,7 +16,13 @@ export default defineConfig({
         theme_color: '#1B5C9C',
         background_color: '#F2F4F1',
         display: 'standalone',
-        icons: [{ src: 'icone.svg', sizes: 'any', type: 'image/svg+xml' }],
+        start_url: '/',
+        scope: '/',
+        icons: [
+          { src: 'icone-192.png', sizes: '192x192', type: 'image/png' },
+          { src: 'icone-512.png', sizes: '512x512', type: 'image/png' },
+          { src: 'icone-512-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
       },
     }),
   ],
