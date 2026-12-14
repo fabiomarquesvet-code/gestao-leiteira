@@ -18,6 +18,8 @@ export interface Situacao {
   partoPrevisto?: string
   /** Dias em lactação na data de referência. */
   del?: number
+  /** Início da lactação atual ou da última (parto, aborto com lactação ou indução). */
+  inicioLactacao?: string
   /** Dias do último parto até a concepção (gestante) ou até a data de referência. */
   diasEmAberto?: number
   categoria: string
@@ -35,11 +37,14 @@ export function idadeMeses(a: Animal, ref: string): number | undefined {
   return a.nascimento ? dias(a.nascimento, ref) / 30.44 : undefined
 }
 
+/** Eventos que começam uma lactação: parto, aborto tardio com lactação e indução. */
+export const iniciaLactacao = (e: Evento) => e.tipo === 'parto' || e.tipo === 'inducao' || (e.tipo === 'aborto' && !!e.iniciaLactacao)
+
 export function situacao(animal: Animal, eventos: Evento[], ref: string): Situacao {
   const ev = eventos.filter((e) => e.animalId === animal.id && !e.excluido && e.data <= ref).sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0))
   const partos = ev.filter((e) => e.tipo === 'parto')
   const ultimoParto = partos.at(-1)?.data
-  const vaca = partos.length > 0 || (animal.partosAnteriores ?? 0) > 0
+  const vaca = partos.length > 0 || (animal.partosAnteriores ?? 0) > 0 || ev.some(iniciaLactacao)
 
   // fim de gestação: parto ou aborto
   const fimGest = ev.filter((e) => e.tipo === 'parto' || e.tipo === 'aborto').at(-1)?.data
@@ -63,8 +68,9 @@ export function situacao(animal: Animal, eventos: Evento[], ref: string): Situac
   }
 
   const ultimaSecagem = ev.filter((e) => e.tipo === 'secagem').at(-1)?.data
-  const emLactacao = !!ultimoParto && (!ultimaSecagem || ultimaSecagem < ultimoParto) && !animal.baixa
-  const del = emLactacao && ultimoParto ? dias(ultimoParto, ref) : undefined
+  const inicioLact = ev.filter(iniciaLactacao).at(-1)?.data
+  const emLactacao = !!inicioLact && (!ultimaSecagem || ultimaSecagem < inicioLact) && !animal.baixa
+  const del = emLactacao && inicioLact ? dias(inicioLact, ref) : undefined
   const diasEmAberto = ultimoParto ? dias(ultimoParto, concepcao ?? ref) : undefined
 
   return {
@@ -75,6 +81,7 @@ export function situacao(animal: Animal, eventos: Evento[], ref: string): Situac
     ultimaCobertura: ultimaCob?.data,
     partoPrevisto,
     del,
+    inicioLactacao: inicioLact,
     diasEmAberto,
     categoria: categoria(animal, vaca, emLactacao, reprodutiva, ref),
   }
