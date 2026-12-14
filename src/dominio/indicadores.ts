@@ -1,6 +1,6 @@
 // Indicadores zootécnicos do rebanho. Regras do artefato "Indicadores de Rebanho Prodap"
 // (seção "Como cada indicador é calculado"), adaptadas ao modelo de eventos do app.
-import { dias, idadeMeses, situacao, somaDias, OC_NEUTRA, type Situacao } from './situacao'
+import { dias, iniciaLactacao, idadeMeses, situacao, somaDias, OC_NEUTRA, type Situacao } from './situacao'
 import type { Animal, Aplicacao, Evento, PesagemLeite } from './tipos'
 
 export interface Entrada {
@@ -56,10 +56,20 @@ export interface Indicadores {
     idadePrimeiroParto: number | null
     vacasGestantes: number; vacasVazias: number; vacasInseminadas: number; vazias150: number
     partosPrevistos: [string, number][]
+    /** Intervalo entre partos projetado das vacas gestantes (último parto até o parto previsto). */
+    iepPrevisto: number | null
+    /** Vacas vazias que já passaram da espera voluntária; atrasadas = sem cobertura há mais de 21 dias depois do PEV. */
+    aptas: number; atrasadas: number
+    partos30: number; secagens30: number
+    perdas: { confirmadas: number; precoce: number; tardia: number; pct: number | null }
+    concepcaoPor: { grupo: string; faixa: string; pos: number; total: number; taxa: number | null }[]
   }
-  leite: { ultimoControle: string | null; vacasPesadas: number; mediaVaca: number | null; total: number | null; del: number | null; controles: { data: string; vacas: number; media: number; total: number }[] }
-  movimentacao: { nascimentos: number; mortesBezerros: number; mortalidadeBezerros: number | null; vacasVendidas: number; vacasMortas: number; descarteVacas: number | null; mortalidadeVacas: number | null }
-  listas: { secar: Linha[]; preParto: Linha[]; brucelose: Linha[]; vazias150: Linha[] }
+  leite: { ultimoControle: string | null; vacasPesadas: number; mediaVaca: number | null; total: number | null; del: number | null; controles: { data: string; vacas: number; media: number; total: number }[]
+    /** Média por vaca de (produção dos 100 aos 200 DEL) / (produção dos 30 aos 90 DEL), em %. */
+    persistencia: number | null; nPersistencia: number }
+  movimentacao: { nascimentos: number; mortesBezerros: number; mortalidadeBezerros: number | null; vacasVendidas: number; vacasMortas: number; descarteVacas: number | null; mortalidadeVacas: number | null
+    saidasVacas: { classe: string; motivo: string; n: number }[] }
+  listas: { secar: Linha[]; preParto: Linha[]; brucelose: Linha[]; vazias150: Linha[]; atrasadas: Linha[] }
 }
 
 export interface Linha { animal: Animal; s: Situacao; data?: string; obs?: string }
@@ -151,11 +161,74 @@ export function calcular(ent: Entrada, op: Opcoes): Indicadores {
   const prev: Record<string, number> = {}
   for (const a of ativos) { const p = S(a).partoPrevisto; if (p && p >= ref.slice(0, 7)) prev[p.slice(0, 7)] = (prev[p.slice(0, 7)] ?? 0) + 1 }
 
+  // projeções e manejo reprodutivo
+  const gestV = vacas.filter((a) => S(a).reprodutiva === 'gestante' && S(a).ultimoParto && S(a).partoPrevisto)
+  const iepPrevisto = media(gestV.map((a) => dias(S(a).ultimoParto!, S(a).partoPrevisto!)))
+  const vaziasPev = vacas.filter((a) => S(a).reprodutiva === 'vazia' && (S(a).diasEmAberto ?? pev) >= pev)
+  const atrasadas = vaziasPev.filter((a) => (S(a).diasEmAberto ?? 0) > pev + 21 && (!S(a).ultimaCobertura || dias(S(a).ultimaCobertura!, ref) > 21))
+  const em30 = (x?: string) => !!x && x >= ref && x <= somaDias(ref, 30)
+  const partos30 = ativos.filter((a) => em30(S(a).partoPrevisto)).length
+  const secagens30 = vacas.filter((a) => S(a).emLactacao && S(a).partoPrevisto && em30(somaDias(S(a).partoPrevisto!, -60))).length
+
+  // perdas de prenhez: gestação confirmada em toque que terminou sem parto (toque negativo, aborto ou nova cobertura)
+  let confirmadas = 0, precoce = 0, tardia = 0
+  // concepção por faixa de dias pós-parto, IATF x cio, inseminador e touro
+  const conc = new Map<string, { grupo: string; faixa: string; pos: number; total: number }>()
+  const soma = (grupo: string, faixa: string, ok: boolean) => {
+    const k = `${grupo}|${faixa}`, c = conc.get(k) ?? { grupo, faixa, pos: 0, total: 0 }
+    c.total++; if (ok) c.pos++
+    conc.set(k, c)
+  }
+  for (const a of todos.filter((x) => x.sexo === 'F')) {
+    const ev = evDe(a)
+    for (const c of ev.filter((e): e is Cob => e.tipo === 'cobertura')) {
+      const depois = ev.filter((e) => e.data > c.data)
+      const tq = depois.find((e) => e.tipo === 'toque' && e.prenhe)
+      const fim = depois.find((e) => e.tipo === 'parto' || e.tipo === 'aborto' || e.tipo === 'cobertura')
+      if (tq && noPer(tq.data) && (!fim || fim.data > tq.data)) {
+        const perda = depois.find((e) => e.data > tq.data && (!fim || e.data <= fim.data) && ((e.tipo === 'toque' && !e.prenhe) || e.tipo === 'aborto' || e.tipo === 'cobertura'))
+        if (fim?.tipo === 'parto' && (!perda || perda.data >= fim.data)) confirmadas++
+        else if (perda) { confirmadas++; if (dias(c.data, perda.data) <= 90) precoce++; else tardia++ }
+        else if (!a.baixa) confirmadas++
+      }
+      if (!noPer(c.data) || c.cobertura === 'MN') continue
+      const r = resultadoCobertura(c, ev, !!a.baixa)
+      if (r === 'pendente') continue
+      const ok = r === 'positiva'
+      const up = ev.filter((e) => iniciaLactacao(e) && e.data < c.data).at(-1)
+      if (up) { const d = dias(up.data, c.data); soma('Dias pós-parto', d < 60 ? 'até 59' : d < 90 ? '60 a 89' : d < 120 ? '90 a 119' : d < 150 ? '120 a 149' : '150 ou mais', ok) }
+      else soma('Dias pós-parto', 'novilhas', ok)
+      soma('Tipo de serviço', c.cobertura === 'IA' ? (c.iatf === true ? 'IATF' : c.iatf === false ? 'IA no cio' : 'IA sem informação') : c.cobertura === 'TE' ? 'TE' : 'Monta', ok)
+      if (c.inseminador) soma('Inseminador', c.inseminador, ok)
+      if (c.touro) soma('Touro', c.touro, ok)
+    }
+  }
+  const ordemFaixa = ['até 59', '60 a 89', '90 a 119', '120 a 149', '150 ou mais', 'novilhas']
+  const concepcaoPor = [...conc.values()]
+    .filter((c) => !['Inseminador', 'Touro'].includes(c.grupo) || c.total >= 10)
+    .map((c) => ({ ...c, taxa: pct(c.pos, c.total) }))
+    .sort((a, b) => a.grupo.localeCompare(b.grupo) || (a.grupo === 'Dias pós-parto' ? ordemFaixa.indexOf(a.faixa) - ordemFaixa.indexOf(b.faixa) : b.total - a.total))
+
   // ---- leite
   const porData = new Map<string, number[]>()
   for (const p of ent.pesagens) if (!p.excluido) { const t = p.ordenhas.reduce((s, x) => s + x, 0); if (t > 0) porData.set(p.data, [...(porData.get(p.data) ?? []), t]) }
   const controles = [...porData.entries()].sort().map(([data, xs]) => ({ data, vacas: xs.length, media: media(xs)!, total: xs.reduce((s, x) => s + x, 0) }))
   const uc = controles.at(-1)
+  // persistência da lactação
+  const pesPor = new Map<string, PesagemLeite[]>()
+  for (const p of ent.pesagens) if (!p.excluido) pesPor.set(p.animalId, [...(pesPor.get(p.animalId) ?? []), p])
+  const persist: number[] = []
+  for (const a of todos) {
+    const ps = pesPor.get(a.id)
+    if (!ps) continue
+    const inicios = evDe(a).filter(iniciaLactacao).map((e) => e.data)
+    for (let i = 0; i < inicios.length; i++) {
+      if (!noPer(somaDias(inicios[i], 200))) continue
+      const da = ps.filter((p) => p.data > inicios[i] && (!inicios[i + 1] || p.data < inicios[i + 1])).map((p) => ({ del: dias(inicios[i], p.data), kg: p.ordenhas.reduce((s, x) => s + x, 0) })).filter((x) => x.kg > 0)
+      const ini = media(da.filter((x) => x.del >= 30 && x.del <= 90).map((x) => x.kg)), meio = media(da.filter((x) => x.del >= 100 && x.del <= 200).map((x) => x.kg))
+      if (ini && meio) persist.push((meio / ini) * 100)
+    }
+  }
 
   // ---- movimentação
   const saidas = todos.filter((a) => a.baixa && noPer(a.baixa.data))
@@ -166,6 +239,13 @@ export function calcular(ent: Entrada, op: Opcoes): Indicadores {
   const vacasSai = saidas.filter(ehVaca)
   const vend = vacasSai.filter((a) => a.baixa!.tipo === 'venda').length, mort = vacasSai.filter((a) => a.baixa!.tipo === 'morte').length
   const baseVacas = vacas.length + vacasSai.length
+  const CLASSE: Record<string, string> = { voluntaria: 'Voluntária', involuntaria: 'Descarte involuntário', morte: 'Morte' }
+  const sv = new Map<string, { classe: string; motivo: string; n: number }>()
+  for (const a of vacasSai) {
+    const classe = CLASSE[a.baixa!.classe ?? (a.baixa!.tipo === 'morte' ? 'morte' : '')] ?? 'Não classificada', motivo = a.baixa!.motivo ?? 'Sem motivo'
+    const k = `${classe}|${motivo}`, x = sv.get(k) ?? { classe, motivo, n: 0 }
+    x.n++; sv.set(k, x)
+  }
 
   // ---- listas de manejo (a partir de hoje)
   const ate = (n: number) => somaDias(ref, n)
@@ -201,16 +281,22 @@ export function calcular(ent: Entrada, op: Opcoes): Indicadores {
       vacasVazias: sVacas.filter((s) => s.reprodutiva === 'vazia').length,
       vazias150: vazias150.length,
       partosPrevistos: Object.entries(prev).sort().slice(0, 9),
+      iepPrevisto, aptas: vaziasPev.length, atrasadas: atrasadas.length, partos30, secagens30,
+      perdas: { confirmadas, precoce, tardia, pct: pct(precoce + tardia, confirmadas) },
+      concepcaoPor,
     },
     leite: {
       ultimoControle: uc?.data ?? null, vacasPesadas: uc?.vacas ?? 0, mediaVaca: uc?.media ?? null, total: uc?.total ?? null,
       del: media(lact.map((a) => S(a).del!).filter((x) => x !== undefined)),
       controles: controles.filter((c) => noPer(c.data)),
+      persistencia: media(persist), nPersistencia: persist.length,
     },
     movimentacao: {
       nascimentos: nasc.length, mortesBezerros: mortesBez.length, mortalidadeBezerros: pct(mortesBez.length, nasc.length),
       vacasVendidas: vend, vacasMortas: mort, descarteVacas: pct(vend, baseVacas), mortalidadeVacas: pct(mort, baseVacas),
+      saidasVacas: [...sv.values()].sort((a, b) => a.classe.localeCompare(b.classe) || b.n - a.n),
     },
-    listas: { secar, preParto, brucelose, vazias150: vazias150.map((a) => ({ animal: a, s: S(a) })).sort((x, y) => (y.s.diasEmAberto ?? 0) - (x.s.diasEmAberto ?? 0)) },
+    listas: { secar, preParto, brucelose, vazias150: vazias150.map((a) => ({ animal: a, s: S(a) })).sort((x, y) => (y.s.diasEmAberto ?? 0) - (x.s.diasEmAberto ?? 0)),
+      atrasadas: atrasadas.map((a) => ({ animal: a, s: S(a), obs: S(a).ultimaCobertura ? `última cobertura ${S(a).ultimaCobertura!.split('-').reverse().join('/')}` : 'sem cobertura' })).sort((x, y) => (y.s.diasEmAberto ?? 0) - (x.s.diasEmAberto ?? 0)) },
   }
 }

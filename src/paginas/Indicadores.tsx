@@ -1,9 +1,8 @@
-import { useLiveQuery } from 'dexie-react-hooks'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { banco } from '../db/banco'
 import { calcular, type Linha } from '../dominio/indicadores'
-import { dataBr, hoje, useFazendaAtual } from './fazendaAtual'
+import { useDados, useParametros } from './comum'
+import { dataBr } from './fazendaAtual'
 
 const f = (v: number | null | undefined, casas = 0, suf = '') => (v === null || v === undefined || !isFinite(v) ? '—' : v.toLocaleString('pt-BR', { maximumFractionDigits: casas, minimumFractionDigits: casas }) + suf)
 const mes = (ym: string) => { const [a, m] = ym.split('-'); return `${['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][Number(m) - 1]}/${a.slice(2)}` }
@@ -54,21 +53,10 @@ function Lista({ titulo, linhas, col }: { titulo: string; linhas: Linha[]; col: 
 }
 
 export default function Indicadores() {
-  const [fazenda] = useFazendaAtual()
+  const { fazenda, dados, ref } = useDados()
   const [meses, setMeses] = useState(12)
-  const [pev, setPev] = useState(45)
-  const dados = useLiveQuery(async () => {
-    if (!fazenda) return null
-    const id = fazenda.id
-    const [animais, eventos, pesagens, aplicacoes] = await Promise.all([
-      banco.animais.where('fazendaId').equals(id).toArray(),
-      banco.eventos.where('fazendaId').equals(id).toArray(),
-      banco.pesagens.where('fazendaId').equals(id).toArray(),
-      banco.aplicacoes.where('fazendaId').equals(id).toArray(),
-    ])
-    return { animais, eventos, pesagens, aplicacoes }
-  }, [fazenda?.id])
-  const r = useMemo(() => (dados ? calcular(dados, { ref: hoje(), meses, pev }) : null), [dados, meses, pev])
+  const [pev, setPev] = useState(useParametros().pev)
+  const r = useMemo(() => (dados ? calcular(dados, { ref, meses, pev }) : null), [dados, ref, meses, pev])
 
   if (!fazenda) return <p>Escolha ou importe uma fazenda primeiro.</p>
   if (!r) return <p>Calculando…</p>
@@ -109,6 +97,19 @@ export default function Indicadores() {
         <Tile lb="Retenção de placenta" v={rp.retencao} txt={f(rp.retencao, 1, '%')} fx={[8, 12, 'menor']} />
         <Tile lb="Idade ao primeiro parto" v={rp.idadePrimeiroParto} txt={f(rp.idadePrimeiroParto, 1, ' meses')} fx={[28, 32, 'menor']} />
         <Tile lb="Vacas gestantes" v={rp.vacasGestantes} txt={`${rp.vacasGestantes} de ${rb.vacas}`} ref={`${rp.vacasInseminadas} inseminadas, ${rp.vacasVazias} vazias`} />
+        <Tile lb="IEP previsto (vacas gestantes)" v={rp.iepPrevisto} txt={f(rp.iepPrevisto, 0, ' dias')} fx={[400, 430, 'menor']} />
+        <Tile lb="Vacas aptas (vazias após o PEV)" v={rp.aptas} txt={f(rp.aptas)} ref={`${rp.atrasadas} atrasadas, sem serviço há mais de 21 dias`} />
+        <Tile lb="Partos nos próximos 30 dias" v={rp.partos30} txt={f(rp.partos30)} />
+        <Tile lb="Secagens nos próximos 30 dias" v={rp.secagens30} txt={f(rp.secagens30)} />
+        <Tile lb="Perda de prenhez" v={rp.perdas.pct} txt={f(rp.perdas.pct, 1, '%')} fx={[10, 15, 'menor']} ref={`${rp.perdas.precoce} até 90 dias de gestação, ${rp.perdas.tardia} depois, de ${rp.perdas.confirmadas} confirmadas`} />
+      </div>
+      <div className="card">
+        <h2>Taxa de concepção por grupo</h2>
+        <div className="tw"><table>
+          <thead><tr><th>Grupo</th><th>Faixa</th><th className="r">Serviços com resultado</th><th className="r">Prenhes</th><th className="r">Concepção</th></tr></thead>
+          <tbody>{rp.concepcaoPor.map((c) => <tr key={c.grupo + c.faixa}><td>{c.grupo}</td><td>{c.faixa}</td><td className="r">{c.total}</td><td className="r">{c.pos}</td><td className="r">{f(c.taxa, 0, '%')}</td></tr>)}</tbody>
+        </table></div>
+        <p className="muted small">Inseminadores e touros com pelo menos 10 serviços no período.</p>
       </div>
       <div className="card">
         <h2>Partos previstos por mês</h2>
@@ -131,6 +132,7 @@ export default function Indicadores() {
         <Tile lb="Média por vaca no último controle" v={lt.mediaVaca} txt={f(lt.mediaVaca, 1, ' L')} ref={lt.ultimoControle ? `${dataBr(lt.ultimoControle)} · ${lt.vacasPesadas} vacas` : 'sem controle'} />
         <Tile lb="Produção do dia no último controle" v={lt.total} txt={f(lt.total, 0, ' L')} />
         <Tile lb="DEL médio das vacas em lactação" v={lt.del} txt={f(lt.del, 0, ' dias')} fx={[180, 220, 'menor']} />
+        <Tile lb="Persistência da lactação" v={lt.persistencia} txt={f(lt.persistencia, 0, '%')} fx={[85, 75, 'maior']} ref={`100 a 200 DEL sobre 30 a 90 DEL · ${lt.nPersistencia} lactações`} />
       </div>
       <div className="card">
         <h2>Média por vaca em cada controle (L/dia)</h2>
@@ -149,7 +151,14 @@ export default function Indicadores() {
         <Tile lb="Mortalidade de vacas" v={mv.mortalidadeVacas} txt={f(mv.mortalidadeVacas, 1, '%')} fx={[3, 5, 'menor']} ref={`${mv.vacasMortas} vacas mortas`} />
       </div>
 
+      {mv.saidasVacas.length > 0 && <div className="card">
+        <h2>Saídas de vacas por motivo</h2>
+        <div className="tw"><table><thead><tr><th>Tipo</th><th>Motivo</th><th className="r">Vacas</th></tr></thead>
+          <tbody>{mv.saidasVacas.map((x) => <tr key={x.classe + x.motivo}><td>{x.classe}</td><td>{x.motivo}</td><td className="r">{x.n}</td></tr>)}</tbody></table></div>
+      </div>}
+
       <h2>Listas de manejo</h2>
+      <Lista titulo="Vacas atrasadas para serviço" linhas={r.listas.atrasadas} col="Dias em aberto" />
       <Lista titulo="Vacas a secar nos próximos 45 dias" linhas={r.listas.secar} col="Secar em" />
       <Lista titulo="Entrada no pré-parto nos próximos 30 dias" linhas={r.listas.preParto} col="Entrar em" />
       <Lista titulo="Vacinação de brucelose" linhas={r.listas.brucelose} col="Completa 3 meses" />
